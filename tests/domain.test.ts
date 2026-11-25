@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { GameReply, itemLinkId, ModelReply, VerifiedLocation, type PriceObservation, type Snapshot, type SnapshotGroups } from '../bridge/src/contracts.js';
+import { GameReply, itemLinkId, LIMITS, ModelReply, VerifiedLocation, type PriceObservation, type Snapshot, type SnapshotGroups } from '../bridge/src/contracts.js';
 import { calculateCraft, CraftLimitError, type Inventory } from '../bridge/src/domain/crafting.js';
 import { confirmedMapOf, verifiedLocationOf } from '../bridge/src/domain/locations.js';
 import { choosePrice, type PriceChoice } from '../bridge/src/domain/pricing.js';
@@ -227,7 +227,8 @@ describe('reply text markers and point titles', () => {
     assert.equal(ModelReply.safeParse({ ...reply, locations: [{ locationRefId: null, approxLocation: null }] }).success, false);
     assert.equal(ModelReply.safeParse({ ...reply, locations: [{ ...point, locationRefId: a }] }).success, false);
     assert.equal(ModelReply.safeParse({ ...reply, locations: [{ ...point, approxLocation: { ...point.approxLocation, x: 101 } }] }).success, false);
-    assert.equal(ModelReply.safeParse({ ...reply, locations: Array(21).fill(point) }).success, false);
+    assert.equal(ModelReply.safeParse({ ...reply, locations: Array(LIMITS.mapLocations).fill(point) }).success, true);
+    assert.equal(ModelReply.safeParse({ ...reply, locations: Array(LIMITS.mapLocations + 1).fill(point) }).success, false);
     assert.equal(ModelReply.safeParse({ ...reply, approxLocation: point.approxLocation }).success, false);
   });
 });

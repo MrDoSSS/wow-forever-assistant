@@ -375,6 +375,26 @@ describe('addon ↔ bridge exchange', () => {
     assert.ok(!x.history().includes('Too late'));
   });
 
+  it('keeps the saved realm and characterKey when the client reports an empty realm name', () => {
+    const lua = new LuaHost();
+    lua.loadAddon();
+    lua.run('__FA_NS.Assistant.start()');
+    const key = lua.eval('__FA_NS.Assistant.session.characterKey');
+    lua.run('WowStub.realm = ""');
+    assert.equal(lua.eval('__FA_NS.Assistant.start()'), 'true');
+    assert.equal(lua.eval('__FA_NS.Assistant.session.characterKey'), key);
+    assert.equal(lua.eval('__FA_NS.Assistant.session.identity.realm'), 'Forever');
+    // A new character takes the realm of a saved character on the same GUID server.
+    lua.run('WowStub.guid = "Player-1-00000002"');
+    assert.equal(lua.eval('__FA_NS.Assistant.collectIdentity().realm'), 'Forever');
+    // Without one, the GUID server number stands in for the realm.
+    lua.run('WowStub.guid = "Player-7-00000003"');
+    assert.equal(lua.eval('__FA_NS.Assistant.collectIdentity().realm'), 'server-7');
+    lua.run('WowStub.guid = nil');
+    assert.equal(lua.eval('select(2, __FA_NS.Assistant.collectIdentity())'), 'GUID');
+    assert.equal(lua.eval('__FA_NS.Assistant.start()'), 'false');
+  });
+
   it('ignores packets for another character, another delivery session or an older revision', () => {
     const lua = new LuaHost();
     lua.loadAddon();
@@ -717,10 +737,12 @@ describe('inline links in the answer text', () => {
     assert.ok(text.includes(`|cff66ff66|Hfamap:${ref('7')}:1|h[First camp`), text);
     assert.ok(text.includes(`|cffff9933|Hfamap:${ref('7')}:2|h[Second camp`), text);
     assert.ok(text.includes(`|Hfatrack:${ref('7')}:2|h[Track]`), text);
-    assert.equal(lua.eval('#TEST_LINES'), '1');
-    assert.match(lua.eval('TEST_LINES[1]'), /Unknown camp.*zone not found/);
+    assert.equal(lua.eval('#TEST_LINES'), '2');
+    assert.ok(lua.eval('TEST_LINES[1]').includes(`|Hfamapall:${ref('7')}|h[Show all 2 on the map]|h|r`), 'the button counts the points on the map');
+    assert.match(lua.eval('TEST_LINES[2]'), /Unknown camp.*zone not found/);
     assert.equal(lua.eval(`select(2, __FA_NS.Items.mapEntryId("famap:${ref('7')}:2"))`), '2');
-    for (const index of ['0', '-1', '21', 'bad']) assert.equal(lua.eval(`__FA_NS.Items.mapEntryId("famap:${ref('7')}:${index}")`), 'nil');
+    assert.equal(lua.eval(`select(2, __FA_NS.Items.mapEntryId("famap:${ref('7')}:50"))`), '50');
+    for (const index of ['0', '-1', '51', 'bad']) assert.equal(lua.eval(`__FA_NS.Items.mapEntryId("famap:${ref('7')}:${index}")`), 'nil');
     lua.run(`__FA_NS.Items.onClick("famap:${ref('7')}:2", "", "LeftButton")`);
     assert.equal(lua.eval('__FA_NS.Map.active.title'), 'Second camp');
     assert.equal(lua.eval('WowStub.worldMap'), '1429');
@@ -728,7 +750,131 @@ describe('inline links in the answer text', () => {
     assert.equal(lua.eval('__FA_NS.Map.active.title'), 'First camp');
     assert.equal(lua.eval('WowStub.waypoint.uiMapID'), '1420');
     lua.run('MULTI_ENTRY.text = "No inline links"; TEST_TEXT, TEST_LINES = __FA_NS.Items.renderEntry(MULTI_ENTRY)');
-    assert.equal(lua.eval('#TEST_LINES'), '3', 'all omitted locations are still listed under the reply');
+    assert.equal(lua.eval('#TEST_LINES'), '4', 'the button, then every omitted location is still listed under the reply');
+  });
+
+  it('marks every point of an answer on the world map at once and lists many unmarked points by number', () => {
+    const lua = new LuaHost();
+    lua.loadAddon();
+    const id = ref('5');
+    lua.run(`__FA_NS.Assistant.start()
+      local locations = {}
+      for i = 1, 7 do
+        locations[i] = { locationRef = { mapKey = "uiMap:1420", title = "Dirt Mound", x = 0.1 * i, y = 0.5 } }
+      end
+      locations[8] = { approxLocation = { title = "Far Mound", zoneName = "Elwynn Forest", x = 41, y = 65, basis = "fixture", sourceUrl = "https://example.test/map" } }
+      locations[9] = { approxLocation = { title = "Lost Mound", zoneName = "Nowhere", x = 10, y = 20, basis = "fixture", sourceUrl = "https://example.test/map" } }
+      SPAWNS = { entryId = "${id}", role = "assistant", text = "The nearest is [[map:1]].", locations = locations }
+      __FA_NS.Assistant.addHistory(SPAWNS)
+      TEST_TEXT, TEST_LINES = __FA_NS.Items.renderEntry(SPAWNS)`);
+    assert.equal(lua.eval('#TEST_LINES'), '3');
+    assert.equal(lua.eval('TEST_LINES[1]'), `|cffaaaaaaMap:|r |cff40c0ff|Hfamapall:${id}|h[Show all 8 on the map]|h|r`, 'the point outside the map is not counted');
+    const numbered = lua.eval('TEST_LINES[2]');
+    assert.ok(numbered.startsWith(`|cffaaaaaaPoints:|r |cff66ff66|Hfamap:${id}:2|h[2]|h|r `), numbered);
+    assert.ok(numbered.endsWith(`|cffff9933|Hfamap:${id}:8|h[8]|h|r`), numbered);
+    assert.ok(!numbered.includes(`:1|h`) && !numbered.includes(`:9|h`), 'the marked point and the point outside the map are not numbered');
+    assert.match(lua.eval('TEST_LINES[3]'), /Lost Mound.*zone not found/);
+
+    assert.equal(lua.eval(`__FA_NS.Items.mapAllEntryId("famapall:${id}")`), id);
+    assert.equal(lua.eval(`__FA_NS.Items.mapAllEntryId("famapall:${id}:2")`), 'nil');
+    assert.equal(lua.eval(`__FA_NS.Items.mapEntryId("famapall:${id}")`), 'nil');
+
+    lua.run(`__FA_NS.Items.onClick("famapall:${id}", "", "LeftButton")`);
+    assert.equal(lua.eval('#__FA_NS.Map.points'), '8');
+    assert.equal(lua.eval('WowStub.worldMap'), '1420', 'the map with most points opens');
+    const shown = () => lua.eval(`(function()
+      local n, i = 0, 1
+      while __FA_NS.Map.pinFrame(i) do if __FA_NS.Map.pinFrame(i).shown then n = n + 1 end; i = i + 1 end
+      return n
+    end)()`);
+    assert.equal(shown(), '7', 'the point in another zone is not on this map');
+    assert.equal(lua.eval('__FA_NS.Map.pinFrame(1).width'), '16', 'several points use small marks');
+    lua.run('WowStub.worldMap = 1415; __FA_NS.Map.refreshPin()');
+    assert.equal(shown(), '8', 'the continent shows every point');
+    lua.run(`TIP = {}
+      GameTooltip = { SetOwner = function() end, Show = function() end, AddLine = function(_, text) table.insert(TIP, text) end }
+      __FA_NS.Map.pinFrame(8).scripts.OnEnter(__FA_NS.Map.pinFrame(8))
+      GameTooltip = nil`);
+    assert.equal(lua.eval('TIP[1]'), 'Assistant: Far Mound (Elwynn Forest 41.0, 65.0)');
+    assert.equal(lua.eval('TIP[2]'), 'Point 8 of 8');
+
+    lua.run(`__FA_NS.Items.onClick("fatrack:${id}:3", "", "LeftButton")`);
+    assert.equal(lua.eval('WowStub.waypoint.uiMapID'), '1420');
+    assert.equal(lua.eval('#__FA_NS.Map.points'), '8', 'tracking a marked point keeps the others');
+    lua.run(`__FA_NS.Items.onClick("famap:${id}:2", "", "LeftButton")`);
+    assert.equal(lua.eval('#__FA_NS.Map.points .. " " .. __FA_NS.Map.pinFrame(1).width'), '1 24', 'a point link shows only that point');
+    assert.equal(shown(), '1');
+    lua.run(`__FA_NS.Items.onClick("famapall:${id}", "", "LeftButton"); __FA_NS.Map.clear()`);
+    assert.equal(shown(), '0');
+    assert.equal(lua.eval('#__FA_NS.Map.points'), '0');
+
+    lua.run(`TEST_TEXT, TEST_LINES = __FA_NS.Items.renderEntry({ entryId = "${ref('6')}", text = "[[map:1]] or [[map:2]]", locations = { SPAWNS.locations[1], SPAWNS.locations[2] } })`);
+    assert.equal(lua.eval('#TEST_LINES'), '1', 'two points get the button and nothing else');
+    lua.run(`TEST_TEXT, TEST_LINES = __FA_NS.Items.renderEntry({ entryId = "${ref('6')}", text = "Here.", locations = { SPAWNS.locations[1], SPAWNS.locations[2] } })`);
+    assert.equal(lua.eval('#TEST_LINES'), '3', 'a few unmarked points keep a line each');
+    assert.match(lua.eval('TEST_LINES[2]'), /\[Dirt Mound\]\|h\|r .*\[Track\]/);
+  });
+
+  it('draws the marks above OpenMap\'s stitched map, at its positions and at a constant screen size', () => {
+    const lua = new LuaHost();
+    lua.loadAddon();
+    const id = ref('4');
+    lua.run(`__FA_NS.Assistant.start()
+      CALLBACKS = {}
+      STITCHED = true
+      -- A stitched world with Elwynn Forest right of Tirisfal Glades.
+      OpenMapAPI = {
+        IsStitched = function() return STITCHED end,
+        ArtTopLevel = function() return 3000 end,
+        WorldFromMap = function(map, x, y)
+          if map == 1420 then return x * 0.1, y * 0.1 elseif map == 1429 then return 0.1 + x * 0.1, y * 0.1 end
+        end,
+        MapFromWorld = function(map, u, v) if map == 1420 then return u / 0.1, v / 0.1 end end,
+        RegisterCallback = function(owner, event, fn) CALLBACKS[event] = fn end,
+      }
+      WorldMapFrame.ScrollContainer.Child.GetScale = function() return 0.5 end
+      __FA_NS.Assistant.addHistory({ entryId = "${id}", role = "assistant", text = "Here.", locations = {
+        { locationRef = { mapKey = "uiMap:1420", title = "West", x = 0.5, y = 0.5 } },
+        { locationRef = { mapKey = "uiMap:1420", title = "Middle", x = 0.25, y = 0.5 } },
+        { locationRef = { mapKey = "uiMap:1429", title = "East", x = 0.2, y = 0.5 } },
+      } })
+      __FA_NS.Items.onClick("famapall:${id}", "", "LeftButton")
+      PIN1, PIN3 = __FA_NS.Map.pinFrame(1), __FA_NS.Map.pinFrame(3)
+      for _, pin in ipairs({ PIN1, PIN3 }) do pin.SetFrameLevel = function(self, level) self.level = level end end
+      __FA_NS.Map.refreshPin()`);
+    assert.equal(lua.eval('WowStub.worldMap'), '1420');
+    assert.equal(lua.eval('PIN3 and PIN3.shown'), 'true', 'the point in the next zone shows past the map underneath');
+    assert.equal(lua.eval('PIN1.level .. " " .. PIN3.level'), '3020 3020', 'above the stitched art');
+    assert.equal(lua.eval('string.format("%.1f", PIN1.scale)'), '2.0', 'the mark keeps its screen size on a canvas at half scale');
+    assert.equal(lua.eval('string.format("%.0f,%.0f", PIN1.point[2], PIN1.point[3])'), '250,-125', 'offsets in the mark\'s own scale');
+    assert.equal(lua.eval('string.format("%.0f,%.0f", PIN3.point[2], PIN3.point[3])'), '600,-125');
+    assert.equal(lua.eval('type(CALLBACKS.OpenMap_StitchedChanged)'), 'function');
+    lua.run('STITCHED = false; CALLBACKS.OpenMap_StitchedChanged(true)');
+    assert.equal(lua.eval('PIN1.level .. " " .. tostring(PIN3.shown)'), '101 false', "Blizzard's map: its own levels and map rectangles");
+  });
+
+  it('names an uncached item by the bridge and redraws the chat when the client loads it', () => {
+    const lua = new LuaHost();
+    lua.loadAddon();
+    lua.run(`REDRAWS = 0
+      __FA_NS.UI.scheduleRender = function() REDRAWS = REDRAWS + 1 end
+      COBALT = { refId = "${ref('a')}", itemId = 9463, name = "Gordunni Cobalt" }`);
+    assert.equal(lua.eval('__FA_NS.Items.linkFor(COBALT)'), '|cffffffff|Hitem:9463|h[Gordunni Cobalt]|h|r');
+    assert.equal(lua.eval('__FA_NS.Items.linkFor({ itemId = 9464 })'), '|cffffffff|Hitem:9464|h[item 9464]|h|r');
+    lua.run('__FA_NS.Items.linkFor(COBALT)');
+    assert.equal(lua.eval('table.concat(WowStub.cacheRequests, ",")'), '9463,9464', 'each item is requested once');
+    lua.run('__FA_NS.Items.onItemLoaded(9464, false)');
+    assert.equal(lua.eval('REDRAWS'), '0', 'an item the server does not know is not redrawn');
+    lua.run('__FA_NS.Items.onItemLoaded(118, true)');
+    assert.equal(lua.eval('REDRAWS'), '0', 'items the chat does not wait for are ignored');
+    lua.run(`C_Item.GetItemInfo = function(id)
+        if id == 9463 then return "Gordunni Cobalt", "|cffffffff|Hitem:9463::::::::12:::::::|h[Gordunni Cobalt]|h|r" end
+      end
+      __FA_NS.Items.onItemLoaded(9463, true)`);
+    assert.equal(lua.eval('REDRAWS'), '1');
+    assert.equal(lua.eval('__FA_NS.Items.linkFor(COBALT)'), '|cffffffff|Hitem:9463::::::::12:::::::|h[Gordunni Cobalt]|h|r');
+    lua.run('__FA_NS.Items.onItemLoaded(9463, true)');
+    assert.equal(lua.eval('REDRAWS'), '1', 'a loaded item redraws once');
   });
 
   it('turns item and map markers into links in place and lists only what the text did not use', () => {

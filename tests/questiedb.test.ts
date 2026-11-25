@@ -68,12 +68,24 @@ describe('QuestieDB baked data', () => {
       (toc: string) => toc.replace(/## X-Object-142075-4-2: .+/, ''),
       (toc: string) => `${toc}\n## Version: 1.0.9`,
       (toc: string) => toc.replace(/X-Npc-8670-S: .+/, 'X-Npc-8670-S: invalid!'),
+      (toc: string) => toc.replace(/## X-Npc-8670-S: (.+)/, (line, row: string) => `${line}\n## X-Npc-99999-S: ${row}`),
     ]) {
       const files = questieFiles({ chunked: true });
       const path = 'QuestieDB/QuestieDB_Forever.toc';
       files.set(path, Buffer.from(modify(Buffer.from(files.get(path)!).toString())));
       assert.throws(() => decodeQuestieDataset(files, metadata));
     }
+  });
+
+  it('keeps a listed ID without a Scalar row as an unnamed entity, as QuestieDB itself does', () => {
+    const files = questieFiles({ chunked: true });
+    const path = 'QuestieDB/QuestieDB_Forever.toc';
+    files.set(path, Buffer.from(Buffer.from(files.get(path)!).toString().replace(/## X-Npc-8670-S: .+\r?\n/, '')));
+    const reference = new QuestieSource(decodeQuestieDataset(files, metadata));
+    assert.deepEqual(reference.counts, { quest: 2, npc: 3, item: 1, object: 1 });
+    assert.equal(reference.get('npc', 8670)!.name, 'Npc #8670');
+    assert.deepEqual({ ...reference.get('npc', 8670)!.fields }, {});
+    assert.equal(reference.findServices('auctioneer', null, null, who).total, 0);
   });
 });
 
@@ -82,13 +94,15 @@ describe('QuestieDB independent snapshots and updates', () => {
     const zip = questieZip();
     const calls: { url: string; headers: RequestInit['headers'] }[] = [];
     let discovery = 0;
+    const assetUrl = 'https://github.com/Questie/QuestieDB/releases/download/v1.0.9/QuestieDB-1.0.9-Forever.zip';
     const env = environment(async (url, init) => {
       calls.push({ url, headers: init.headers });
       if (url === QUESTIEDB_RELEASE_URL) {
         if (++discovery > 1) return new Response(null, { status: 304 });
-        return Response.json({ tag_name: 'v1.0.9', draft: false, prerelease: false, assets: [{ name: 'QuestieDB-Forever.zip', browser_download_url: metadata.sourceUrl, digest: `sha256:${sha256Hex(zip)}` }] }, { headers: { etag: '"release-9"' } });
+        const other = ['Vanilla', 'Wrath'].map((flavor) => ({ name: `QuestieDB-1.0.9-${flavor}.zip`, browser_download_url: assetUrl.replace('Forever', flavor) }));
+        return Response.json({ tag_name: 'v1.0.9', draft: false, prerelease: false, assets: [...other, { name: 'QuestieDB-1.0.9-Forever.zip', browser_download_url: assetUrl, digest: `sha256:${sha256Hex(zip)}` }] }, { headers: { etag: '"release-9"' } });
       }
-      assert.equal(url, metadata.sourceUrl);
+      assert.equal(url, assetUrl);
       return new Response(Buffer.from(zip));
     });
     try {
@@ -205,6 +219,7 @@ describe('QuestieDB model tools', () => {
       const itemData = item.data as { itemRefId: string; fields: { vendors: number[] } };
       assert.deepEqual(itemData.fields.vendors, [54]);
       assert.equal(env.store.getVerifiedRef(itemData.itemRefId)!.kind, 'item');
+      assert.equal(JSON.parse(env.store.getVerifiedRef(itemData.itemRefId)!.body_json).name, (item.data as { name: string }).name, 'the reference name labels the link');
       assert.ok(env.store.isEvidenceLinked([input.attemptId], item.evidenceIds[0]!));
       const first = await call('find_services', { service: 'auctioneer', itemId: null, zoneName: null, forCharacter: null, profession: null, classToken: null, cursor: null });
       assert.equal(first.status, 'ok');

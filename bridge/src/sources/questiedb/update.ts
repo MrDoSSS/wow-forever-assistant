@@ -136,10 +136,12 @@ export class QuestieDatasetManager {
     try { release = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)); }
     catch { return { status: 'error', code: 'release_format' }; }
     if (!release || release.draft || release.prerelease || typeof release.tag_name !== 'string' || !/^v\d+\.\d+\.\d+$/.test(release.tag_name) || !Array.isArray(release.assets)) return { status: 'error', code: 'release_format' };
-    const assets = release.assets.filter((asset) => asset?.name === 'QuestieDB-Forever.zip');
+    // Releases name the asset QuestieDB-<version>-Forever.zip; older ones used QuestieDB-Forever.zip.
+    const names = [`QuestieDB-${release.tag_name.slice(1)}-Forever.zip`, 'QuestieDB-Forever.zip'];
+    const assets = release.assets.filter((asset) => typeof asset?.name === 'string' && names.includes(asset.name));
     if (assets.length !== 1) return { status: 'error', code: 'missing_forever_asset' };
     const asset = assets[0]!;
-    const expectedUrl = `https://github.com/Questie/QuestieDB/releases/download/${release.tag_name}/QuestieDB-Forever.zip`;
+    const expectedUrl = `https://github.com/Questie/QuestieDB/releases/download/${release.tag_name}/${asset.name as string}`;
     if (asset.browser_download_url !== expectedUrl || (asset.digest != null && (typeof asset.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)))) return { status: 'error', code: 'release_format' };
     const download = await httpGet({ url: expectedUrl, maxBytes: QUESTIEDB_ARCHIVE_LIMITS.archiveBytes }, this.options.fetcher);
     if (download.status !== 'ok') return { status: 'error', code: download.status === 'error' ? download.code : 'unexpected_304' };

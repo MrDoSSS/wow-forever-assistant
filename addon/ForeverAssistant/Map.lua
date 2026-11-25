@@ -1,8 +1,9 @@
--- Map points: one player-selected active point. A verified point
+-- Map points: the player selects one point, or every point of an answer at once
+-- (for example all spawns of a quest object). A verified point
 -- uses mapKey "uiMap:<id>" with 0..1 fractions; an unverified point uses a zone
 -- name and 0..100 percentages. Find the zone among client maps by name;
 -- if absent, display text only. Do not activate a navigation arrow; draw
--- our own marker on the world map when the point's map is visible.
+-- our own markers on the world map when the points' map is visible.
 local _, FA = ...
 local Map = {}
 FA.Map = Map
@@ -22,7 +23,9 @@ Map.REASONS = {
 }
 
 local index -- normalized name -> { id, rank }
+-- active is the selected point; points are all points marked on the world map.
 Map.active = nil
+Map.points = {}
 
 local function normalize(name)
   return (string.gsub(string.gsub(string.lower(name), "%s+", " "), "^%s*(.-)%s*$", "%1"))
@@ -164,13 +167,29 @@ function Map.sourceLabel(point)
   return url
 end
 
-function Map.pointForEntry(entryId, pointIndex)
-  if entryId == "plan" then return Map.pointOf(FA.Plan.active(), pointIndex) end
+function Map.entryOf(entryId)
+  if entryId == "plan" then return FA.Plan.active() end
   local state = FA.Assistant.state
   for _, entry in ipairs(state and state.history or {}) do
-    if entry.entryId == entryId then return Map.pointOf(entry, pointIndex) end
+    if entry.entryId == entryId then return entry end
   end
   return nil
+end
+
+function Map.pointForEntry(entryId, pointIndex)
+  return Map.pointOf(Map.entryOf(entryId), pointIndex)
+end
+
+-- Every point of an entry that the client's map has, in order.
+function Map.pointsOf(entry)
+  local points = {}
+  if type(entry) ~= "table" then return points end
+  local count = type(entry.locations) == "table" and #entry.locations > 0 and #entry.locations or 1
+  for i = 1, count do
+    local point = Map.pointOf(entry, i)
+    if point and point.mapId then points[#points + 1] = point end
+  end
+  return points
 end
 
 local function inside(x, y)
@@ -206,62 +225,134 @@ function Map.project(point, mapId)
   return nil
 end
 
--- World map canvas marker: visible on the point's map and containing maps.
-local pin
+-- World map canvas markers: visible on each point's map and containing maps.
+-- Several marked points use smaller icons so that nearby spawns stay apart. Sizes are
+-- screen pixels at any zoom, as Blizzard's own pins: the canvas scales with the zoom.
+local pins = {}
+local SINGLE_SIZE, SET_SIZE = 24, 16
+-- OpenMap (a seamless world map) draws its map on the same canvas up to OpenMapAPI.ArtTopLevel():
+-- markers go above it, and are placed through its stitched world, also past the map underneath.
+local ABOVE_OPENMAP_ART = 20
+local OPENMAP_NEAR = 0.5 -- how far past the map underneath (its widths) markers are placed
 
 local function canvas()
   local frame = WorldMapFrame
   return frame and frame.ScrollContainer and frame.ScrollContainer.Child
 end
 
+-- OpenMapAPI while the world map shows OpenMap's stitched map, else nil.
+local function openMap()
+  local api = OpenMapAPI
+  if type(api) == "table" and type(api.IsStitched) == "function" and Core.try(api.IsStitched) then return api end
+  return nil
+end
+
+local function near(x, y)
+  return type(x) == "number" and type(y) == "number"
+    and x >= -OPENMAP_NEAR and x <= 1 + OPENMAP_NEAR and y >= -OPENMAP_NEAR and y <= 1 + OPENMAP_NEAR
+end
+
+-- Point position on the canvas of the shown map (0..1 within it), or nil when not shown there.
+local function canvasPosition(point, shownMap, api)
+  if api and type(shownMap) == "number" then
+    local u, v = Core.try(api.WorldFromMap, point.mapId, point.x, point.y)
+    if type(u) == "number" and type(v) == "number" then
+      local x, y = Core.try(api.MapFromWorld, shownMap, u, v)
+      if near(x, y) then return x, y end
+      return nil
+    end
+  end
+  return Map.project(point, shownMap)
+end
+
+local function pinTooltip(self)
+  local point = self.mapPoint
+  if not (point and GameTooltip) then return end
+  local count = #Map.points
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine("Assistant: " .. Map.label(point))
+  if count > 1 then GameTooltip:AddLine(string.format("Point %d of %d", self.position, count), 0.8, 0.8, 0.8) end
+  if point.verified then
+    GameTooltip:AddLine("Verified", 0.4, 1, 0.4)
+  else
+    GameTooltip:AddLine("Not verified", 1, 0.5, 0.25)
+    local source = Map.sourceLabel(point)
+    if source then GameTooltip:AddLine("Source: " .. source, 0.8, 0.8, 0.8, true) end
+  end
+  GameTooltip:AddLine(count > 1 and "/fa map clear removes the marks" or "/fa map clear removes the mark", 0.6, 0.6, 0.6)
+  GameTooltip:Show()
+end
+
+local function pinAt(child, i)
+  if pins[i] then return pins[i] end
+  local pin = CreateFrame("Frame", nil, child)
+  pin.icon = pin:CreateTexture(nil, "OVERLAY")
+  pin.icon:SetAllPoints()
+  pin:EnableMouse(true)
+  pin:SetScript("OnEnter", pinTooltip)
+  pin:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  pins[i] = pin
+  return pin
+end
+
 function Map.refreshPin()
   local child = canvas()
   if not child then return end
-  local active = Map.active
-  if not pin then
-    pin = CreateFrame("Frame", nil, child)
-    pin:SetSize(24, 24)
-    pin.icon = pin:CreateTexture(nil, "OVERLAY")
-    pin.icon:SetAllPoints()
-    pin:EnableMouse(true)
-    pin:SetScript("OnEnter", function(self)
-      local point = Map.active
-      if not (point and GameTooltip) then return end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine("Assistant: " .. Map.label(point))
-      if point.verified then
-        GameTooltip:AddLine("Verified", 0.4, 1, 0.4)
-      else
-        GameTooltip:AddLine("Not verified", 1, 0.5, 0.25)
-        local source = Map.sourceLabel(point)
-        if source then GameTooltip:AddLine("Source: " .. source, 0.8, 0.8, 0.8, true) end
-      end
-      GameTooltip:AddLine("/fa map clear removes the mark", 0.6, 0.6, 0.6)
-      GameTooltip:Show()
-    end)
-    pin:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-  end
+  local api = openMap()
   local shownMap = WorldMapFrame.GetMapID and Core.try(WorldMapFrame.GetMapID, WorldMapFrame)
-  local x, y
-  if active then x, y = Map.project(active, shownMap) end
-  if x then
-    -- A star marks a verified point; a diamond marks an unverified point.
-    pin.icon:SetTexture(active.verified and "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1" or "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3")
-    pin:SetFrameLevel((child.GetFrameLevel and child:GetFrameLevel() or 0) + 100)
-    pin:ClearAllPoints()
-    pin:SetPoint("CENTER", child, "TOPLEFT", x * child:GetWidth(), -y * child:GetHeight())
-    pin:Show()
-  else
-    pin:Hide()
+  local size = #Map.points > 1 and SET_SIZE or SINGLE_SIZE
+  local level = (tonumber((Core.try(child.GetFrameLevel, child))) or 0) + 100
+  local artTop = api and tonumber((Core.try(api.ArtTopLevel)))
+  if artTop then level = math.max(level, artTop + ABOVE_OPENMAP_ART) end
+  local canvasScale = tonumber((Core.try(child.GetScale, child))) or 1
+  if canvasScale <= 0 then canvasScale = 1 end
+  local scale = 1 / canvasScale
+  local used = 0
+  for position, point in ipairs(Map.points) do
+    local x, y = canvasPosition(point, shownMap, api)
+    if x then
+      used = used + 1
+      local pin = pinAt(child, used)
+      pin.mapPoint, pin.position = point, position
+      pin:SetScale(scale)
+      pin:SetSize(size, size)
+      -- A star marks a verified point; a diamond marks an unverified point.
+      pin.icon:SetTexture(point.verified and "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1" or "Interface\\TargetingFrame\\UI-RaidTargetingIcon_3")
+      -- A frame level change on the map may be refused in combat; the next refresh sets it.
+      Core.try(pin.SetFrameLevel, pin, level)
+      pin:ClearAllPoints()
+      -- Offsets are in the marker's own scale.
+      pin:SetPoint("CENTER", child, "TOPLEFT", x * child:GetWidth() / scale, -y * child:GetHeight() / scale)
+      pin:Show()
+    end
+  end
+  for i = used + 1, #pins do
+    pins[i].mapPoint = nil
+    pins[i]:Hide()
   end
 end
 
-local hooked = false
+local hooked, openMapHooked = false, false
 local function hookWorldMap()
-  if hooked or not WorldMapFrame or type(hooksecurefunc) ~= "function" then return end
-  hooked = true
-  if WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", Map.refreshPin) end
-  if WorldMapFrame.HookScript then WorldMapFrame:HookScript("OnShow", Map.refreshPin) end
+  if not hooked and WorldMapFrame and type(hooksecurefunc) == "function" then
+    hooked = true
+    if WorldMapFrame.OnMapChanged then hooksecurefunc(WorldMapFrame, "OnMapChanged", Map.refreshPin) end
+    -- Zooming changes the canvas scale: keep the markers' screen size.
+    if WorldMapFrame.OnCanvasScaleChanged then hooksecurefunc(WorldMapFrame, "OnCanvasScaleChanged", Map.refreshPin) end
+    if WorldMapFrame.HookScript then WorldMapFrame:HookScript("OnShow", Map.refreshPin) end
+  end
+  -- OpenMap loads after this addon and switches between its map and Blizzard's.
+  local api = OpenMapAPI
+  if not openMapHooked and type(api) == "table" and type(api.RegisterCallback) == "function" then
+    openMapHooked = true
+    Core.try(api.RegisterCallback, Map, "OpenMap_StitchedChanged", function() Map.refreshPin() end)
+  end
+end
+
+-- Draw again on the next frame too: a map addon may put its map up after the map opens.
+local function refreshSoon()
+  Map.refreshPin()
+  if C_Timer and C_Timer.After then C_Timer.After(0, Map.refreshPin) end
 end
 
 local function openWorldMap(mapId)
@@ -275,21 +366,51 @@ local function openWorldMap(mapId)
   end
 end
 
--- Player selection: make the entry's point the sole active point.
+-- Player selection: make the entry's point the sole marked point.
 function Map.show(point)
   if not point then return false, "no_point" end
   if not point.mapId then return false, "no_map" end
   if not canvas() then return false, "no_world_map" end
-  Map.active = point
+  Map.active, Map.points = point, { point }
   hookWorldMap()
   openWorldMap(point.mapId)
-  Map.refreshPin()
+  refreshSoon()
   Core.ui("setStatus", "Map: " .. Map.label(point))
   return true
 end
 
 function Map.showEntry(entryId, pointIndex)
   return Map.show(Map.pointForEntry(entryId, pointIndex))
+end
+
+-- The map most points are on; the earliest such map wins a tie.
+local function busiestMap(points)
+  local counts, best = {}, nil
+  for _, point in ipairs(points) do
+    counts[point.mapId] = (counts[point.mapId] or 0) + 1
+    if not best or counts[point.mapId] > counts[best] then best = point.mapId end
+  end
+  return best
+end
+
+-- Player selection: mark all points at once and open the map most of them are on.
+-- Points from other zones show on the continent map.
+function Map.showAll(points)
+  if type(points) ~= "table" or #points == 0 then return false, "no_point" end
+  if not canvas() then return false, "no_world_map" end
+  Map.active, Map.points = nil, points
+  hookWorldMap()
+  openWorldMap(busiestMap(points))
+  refreshSoon()
+  Core.ui("setStatus", string.format("Map: %d points marked", #points))
+  return true
+end
+
+function Map.showAllEntry(entryId)
+  local entry = Map.entryOf(entryId)
+  local points = Map.pointsOf(entry)
+  if #points == 0 then return false, Map.pointOf(entry) and "no_map" or "no_point" end
+  return Map.showAll(points)
 end
 
 -- Player-selected Track: use the built-in client waypoint and tracking
@@ -309,6 +430,12 @@ function Map.track(point)
       end)
       if placed then
         if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then Core.try(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+        -- Tracking one of the marked points keeps the others on the map.
+        local marked = false
+        for _, other in ipairs(Map.points) do
+          marked = marked or (other.mapId == point.mapId and other.x == point.x and other.y == point.y)
+        end
+        if not marked then Map.points = { point } end
         Map.active, Map.tracked = point, true
         Map.refreshPin()
         Core.ui("setStatus", "Tracking: " .. Map.label(point))
@@ -334,11 +461,11 @@ function Map.clear()
     Core.try(C_Map.ClearUserWaypoint)
     if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then Core.try(C_SuperTrack.SetSuperTrackedUserWaypoint, false) end
   end
-  Map.active, Map.tracked = nil, false
+  Map.active, Map.points, Map.tracked = nil, {}, false
   Map.refreshPin()
 end
 
--- Current world map marker, exposed for tests.
-function Map.pinFrame()
-  return pin
+-- World map marker frames (the first by default), exposed for tests.
+function Map.pinFrame(i)
+  return pins[i or 1]
 end

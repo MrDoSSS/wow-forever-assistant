@@ -135,7 +135,8 @@ export function decodeQuestieDataset(
     const localized = Array.isArray(russian) && Array.isArray(russian[0]) ? russian[0] : [];
     for (let position = 0; position < idList.length; position++) {
       const id = idList[position]!;
-      const row = objectOf(value(`${prefix}${id}-S`), `${type}/${id}`);
+      // Like QuestieDB's own baked reader, an ID without a Scalar row is an entity with no stored fields.
+      const row = stored(`${prefix}${id}-S`) === undefined ? Object.create(null) as Record<string, DataValue> : objectOf(value(`${prefix}${id}-S`), `${type}/${id}`);
       const presence = row.p ?? 0;
       if (!integer(presence)) fail('invalid table presence mask');
       const fields: Record<string, DataValue> = Object.create(null);
@@ -155,9 +156,10 @@ export function decodeQuestieDataset(
       const name = typeof fields.name === 'string' ? fields.name : `${ENTITY_PREFIX[type]} #${id}`;
       entities[type][String(id)] = { type, id, name, fields, localizedNames: typeof localized[position] === 'string' ? [localized[position] as string] : [] };
     }
-    // Extra scalar rows indicate an inconsistent ID header instead of valid partial data.
-    const count = [...headers.keys()].filter((key) => new RegExp(`^${prefix.toLowerCase()}\\d+-s$`).test(key)).length;
-    if (count !== idList.length) fail(`${type} ID header and scalar rows disagree`);
+    // Scalar rows outside the ID header indicate an inconsistent header instead of valid partial data.
+    const known = new Set(idList.map(String));
+    const scalarKey = new RegExp(`^${prefix.toLowerCase()}(\\d+)-s$`);
+    if ([...headers.keys()].some((key) => { const match = scalarKey.exec(key); return match !== null && !known.has(match[1]!); })) fail(`${type} ID header and scalar rows disagree`);
   }
   const flags = literalField(file('src/corrections/enum/expansions.lua'), 'npcFlags', 'Forever');
   if (Object.values(flags).some((flag) => !integer(flag)) || flags.AUCTIONEER !== 4096 || flags.VENDOR !== 4) fail('unsupported Forever NPC flags');

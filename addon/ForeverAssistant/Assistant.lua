@@ -128,15 +128,42 @@ function Assistant.setDraft(text)
   if chat then chat.draft = Core.utf8Truncate(text or "", MAX_TEXT) end
 end
 
+local function usable(value)
+  return type(value) == "string" and value ~= "" and #value <= 1024
+end
+
+-- The Forever client may report an empty realm name. The realm is part of
+-- characterKey, so reuse the one saved for this character (or for another
+-- character of the same GUID server) to keep its conversations; a new
+-- character falls back to the GUID server number.
+local function fallbackRealm(namespace, guid)
+  local server = string.match(guid, "^Player%-(%d+)%-")
+  local alts = type(ForeverAssistantDB) == "table" and ForeverAssistantDB.alts
+  local sameServer
+  if type(alts) == "table" then
+    for _, record in pairs(alts) do
+      local id = type(record) == "table" and record.identity
+      if type(id) == "table" and id.serverNamespace == namespace and usable(id.realm) and type(id.playerGuid) == "string" then
+        if id.playerGuid == guid then return id.realm end
+        if server and string.match(id.playerGuid, "^Player%-(%d+)%-") == server then sameServer = id.realm end
+      end
+    end
+  end
+  return sameServer or (server and "server-" .. server)
+end
+
 -- Identity: installed server namespace and client-provided realm/GUID.
+-- Returns nil and the name of the first unusable field.
 function Assistant.collectIdentity()
   local config = ForeverAssistantConfig or {}
   local namespace = config.serverNamespace
   local guid = Core.try(UnitGUID, "player")
   local realm = Core.try(GetRealmName)
   local name = Core.try(UnitName, "player")
-  for _, value in ipairs({ namespace, guid, realm, name }) do
-    if type(value) ~= "string" or value == "" or #value > 1024 then return nil end
+  if usable(namespace) and usable(guid) and not usable(realm) then realm = fallbackRealm(namespace, guid) end
+  local fields = { { "server namespace", namespace }, { "GUID", guid }, { "realm", realm }, { "name", name } }
+  for i = 1, #fields do
+    if not usable(fields[i][2]) then return nil, fields[i][1] end
   end
   return { serverNamespace = namespace, realm = realm, playerGuid = guid, displayName = name }
 end
@@ -146,10 +173,11 @@ function Assistant.characterKeyOf(identity)
 end
 
 function Assistant.start()
-  local identity = Assistant.collectIdentity()
+  local identity, missing = Assistant.collectIdentity()
   if not identity then
     -- Without a verified identity, allow diagnostics only.
-    Core.ui("setStatus", "Cannot determine the character identity or server namespace: check the installation.")
+    Core.ui("setStatus", "Cannot determine the character " .. tostring(missing) .. ": check the installation.")
+    Core.print("not started: the client reports no character " .. tostring(missing))
     return false
   end
   session.identity = identity

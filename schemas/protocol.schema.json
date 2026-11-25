@@ -881,7 +881,7 @@
             {
               "type": "integer",
               "minimum": 1,
-              "maximum": 20
+              "maximum": 50
             },
             {
               "type": "null"
@@ -1012,7 +1012,7 @@
           ]
         },
         "locations": {
-          "maxItems": 20,
+          "maxItems": 50,
           "type": "array",
           "items": {
             "$ref": "#/$defs/MapLocation"
@@ -1381,7 +1381,7 @@
               ]
             },
             "locations": {
-              "maxItems": 20,
+              "maxItems": 50,
               "type": "array",
               "items": {
                 "$ref": "#/$defs/MapLocation"
@@ -3363,6 +3363,17 @@
           "$ref": "#/$defs/ID"
         },
         "itemLink": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "default": null,
           "anyOf": [
             {
               "$ref": "#/$defs/S"

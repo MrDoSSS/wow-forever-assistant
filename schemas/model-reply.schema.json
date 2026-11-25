@@ -98,7 +98,7 @@
       ]
     },
     "locations": {
-      "maxItems": 20,
+      "maxItems": 50,
       "type": "array",
       "items": {
         "type": "object",
@@ -278,7 +278,7 @@
                       {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 20
+                        "maximum": 50
                       },
                       {
                         "type": "null"

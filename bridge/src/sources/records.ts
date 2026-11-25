@@ -1,6 +1,6 @@
 // Common record lookup. Source facts stay separate; item and recipe references
 // are issued by the attempt channel from complete normalized records.
-import type { SearchType } from '../contracts.js';
+import { LIMITS, type SearchType } from '../contracts.js';
 import type { RecipeRecord, DatasetType, TrainerRecord, DecodedDataset } from './foreverdb/decode.js';
 import type { ForeverDBSource } from './foreverdb/tools.js';
 export type ReferenceSource = ForeverDBSource;
@@ -141,7 +141,7 @@ export function getGameRecord(master: ReferenceSource | null, questie: QuestieSo
   const projectedFacts = facts.map((fact) => ({ ...fact, fields: project(fact.fields) }));
   const missing = args.fields.filter((field) => !(field in fields));
   if (missing.length) limitations.push(`fields_not_present: ${missing.join(', ')}`);
-  if (locations.length > 20) limitations.push(`locations_truncated: first 20 of ${locations.length}`);
+  if (locations.length > LIMITS.mapLocations) limitations.push(`locations_truncated: first ${LIMITS.mapLocations} of ${locations.length}`);
   const names: Record<string, string | null> = {};
   if (recipe) for (const item of [recipe.outputItemId, recipe.taughtByItemId, ...recipe.reagents.map(({ itemId }) => itemId)]) {
     if (item !== null) names[String(item)] = master?.dataset.names[String(item)] ?? questie?.get('item', item)?.name ?? null;
@@ -149,6 +149,6 @@ export function getGameRecord(master: ReferenceSource | null, questie: QuestieSo
   return {
     available, found: facts.length > 0, facts: projectedFacts, recipe, names,
     fields: projected, name: typeof fields.name === 'string' ? fields.name : recipe?.outputItemId ? names[String(recipe.outputItemId)] ?? null : null,
-    locations: locations.slice(0, 20), conflicts, limitations: [...new Set(limitations)],
+    locations: locations.slice(0, LIMITS.mapLocations), conflicts, limitations: [...new Set(limitations)],
   };
 }

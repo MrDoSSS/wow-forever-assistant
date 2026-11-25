@@ -32,7 +32,8 @@ export const LIMITS = {
   ipcFrameBytes: 131072,
   itemLookupItems: 20,
   tooltipLines: 40,
-  mapLocations: 20,
+  // Points per answer, enough for the spawns of most quest NPCs and objects (Items.MAX_POINTS in the addon).
+  mapLocations: 50,
   planSteps: 30,
 } as const;
 
@@ -545,9 +546,11 @@ export const MODEL_REPLY_DESCRIPTIONS: Record<string, string> = {
 
 const EvidenceIds = z.array(H).min(1).max(LIMITS.array);
 
+// name labels the item link until the client loads the item and its own name: the reference
+// name (English) or the name the client returned. Older saved items have none.
 export const VerifiedItem = named(
   'VerifiedItem',
-  z.object({ refId: H, itemId: ID, itemLink: S.nullable(), evidenceIds: EvidenceIds }),
+  z.object({ refId: H, itemId: ID, itemLink: S.nullable(), name: S.nullable().default(null), evidenceIds: EvidenceIds }),
 );
 export type VerifiedItem = z.output<typeof VerifiedItem>;
 

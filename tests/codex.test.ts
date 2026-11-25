@@ -634,6 +634,7 @@ describe('tool channel', { skip: !windows }, () => {
       [input.attemptId],
     );
     assert.ok(check.ok && check.reply.itemRefs[0]!.itemId === 11287);
+    assert.equal(check.ok && check.reply.itemRefs[0]!.name, 'Lesser Magic Wand', 'the client name labels the link until the item is cached');
   });
 
   it('reports cancelled for calls after the question is stopped', async () => {

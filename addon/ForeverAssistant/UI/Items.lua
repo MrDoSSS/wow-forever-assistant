@@ -10,8 +10,13 @@ local Core = FA.Core
 
 local MAX_REFS = 64
 local MAP_LINK = "famap:"
+local MAP_ALL_LINK = "famapall:"
 local TRACK_LINK = "fatrack:"
 local PLAN_LINK = "faplan:"
+-- Points per answer (LIMITS.mapLocations in bridge/src/contracts.ts).
+Items.MAX_POINTS = 50
+-- Unmarked points up to this count get a line each; more are listed by number on one line.
+local LISTED_POINTS = 5
 
 -- Deduplicated question item links -> ItemInput, up to 64.
 function Items.extract(text)
@@ -27,13 +32,51 @@ function Items.extract(text)
   return refs
 end
 
--- Display link: supplied client link, cached client link or minimal link by ID.
+-- Items the client did not know when a link was drawn; their arrival redraws the chat.
+local loading = {}
+
+local function itemInfoApi()
+  return (C_Item and C_Item.GetItemInfo) or GetItemInfo
+end
+
+-- Display link: supplied client link, cached client link, or a link by ID named
+-- by the bridge (English reference name) until the client loads the item.
 function Items.linkFor(ref)
   if type(ref) ~= "table" or type(ref.itemId) ~= "number" then return nil end
   if type(ref.itemLink) == "string" and ref.itemLink ~= "" then return ref.itemLink end
-  local _, link = Core.try(GetItemInfo, ref.itemId)
-  if type(link) == "string" then return link end
-  return "|cffffffff|Hitem:" .. ref.itemId .. "|h[item " .. ref.itemId .. "]|h|r"
+  local _, link = Core.try(itemInfoApi(), ref.itemId)
+  if type(link) == "string" and link ~= "" then return link end
+  if not loading[ref.itemId] then
+    loading[ref.itemId] = true
+    if C_Item and C_Item.RequestLoadItemDataByID then Core.try(C_Item.RequestLoadItemDataByID, ref.itemId) end
+  end
+  local name = type(ref.name) == "string" and ref.name ~= "" and ref.name or ("item " .. ref.itemId)
+  return "|cffffffff|Hitem:" .. ref.itemId .. "|h[" .. name .. "]|h|r"
+end
+
+local redrawPending = false
+local function redraw()
+  redrawPending = false
+  Core.ui("scheduleRender")
+  Core.ui("renderPlan")
+end
+
+-- The client loaded an item drawn without its link: redraw once for a burst of items.
+-- An item the server does not know stays named by the bridge and is not requested again.
+function Items.onItemLoaded(itemId, success)
+  if not loading[itemId] or success == false then return end
+  loading[itemId] = nil
+  if redrawPending then return end
+  redrawPending = true
+  if C_Timer and C_Timer.After then C_Timer.After(0.3, redraw) else redraw() end
+end
+
+if CreateFrame then
+  local events = CreateFrame("Frame")
+  for _, event in ipairs({ "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" }) do
+    if events.RegisterEvent then pcall(events.RegisterEvent, events, event) end
+  end
+  events:SetScript("OnEvent", function(_, _, itemId, success) Items.onItemLoaded(tonumber(itemId), success) end)
 end
 
 -- Map link: green if verified, orange if unverified;
@@ -47,6 +90,40 @@ function Items.mapLink(entryId, point, pointIndex)
   local track = " |cff40c0ff|H" .. TRACK_LINK .. target .. "|h[Track]|h|r"
   if point.verified then return "|cff66ff66|H" .. MAP_LINK .. target .. "|h[" .. label .. "]|h|r" .. track end
   return "|cffff9933|H" .. MAP_LINK .. target .. "|h[" .. label .. "]|h|r" .. track
+end
+
+-- Short map link named by the point's number, for answers with many points.
+function Items.pointNumberLink(entryId, point, pointIndex)
+  local color = point.verified and "|cff66ff66" or "|cffff9933"
+  return color .. "|H" .. MAP_LINK .. entryId .. ":" .. pointIndex .. "|h[" .. pointIndex .. "]|h|r"
+end
+
+-- Marks every point of the answer on the world map at once.
+function Items.showAllLink(entryId, count)
+  return "|cff40c0ff|H" .. MAP_ALL_LINK .. entryId .. "|h[Show all " .. count .. " on the map]|h|r"
+end
+
+-- Map lines under the answer: a button for all points, then the points the text did not
+-- link. Many such points (spawns of one object, say) are listed by number on one line;
+-- a point outside the player's map keeps its own line with coordinates.
+local function mapLines(entry, pointCount, multiple, mapUsed, lines)
+  local mappable = #FA.Map.pointsOf(entry)
+  if mappable > 1 then lines[#lines + 1] = "|cffaaaaaaMap:|r " .. Items.showAllLink(entry.entryId, mappable) end
+  local unmarked = {}
+  for i = 1, pointCount do
+    local point = FA.Map.pointOf(entry, i)
+    if point and not mapUsed[i] then unmarked[#unmarked + 1] = { index = i, point = point } end
+  end
+  local numbered, own = {}, {}
+  for _, item in ipairs(unmarked) do
+    if #unmarked > LISTED_POINTS and item.point.mapId then
+      numbered[#numbered + 1] = Items.pointNumberLink(entry.entryId, item.point, item.index)
+    else
+      own[#own + 1] = "|cffaaaaaaMap:|r " .. Items.mapLink(entry.entryId, item.point, multiple and item.index or nil)
+    end
+  end
+  if #numbered > 0 then lines[#lines + 1] = "|cffaaaaaaPoints:|r " .. table.concat(numbered, " ") end
+  for _, line in ipairs(own) do lines[#lines + 1] = line end
 end
 
 -- Replace [[item:<refId>]] and [[map:<index>]] markers with inline links.
@@ -81,12 +158,7 @@ function Items.renderEntry(entry)
     if not used[ref] then links[#links + 1] = Items.linkFor(ref) end
   end
   if #links > 0 then lines[#lines + 1] = "|cffaaaaaaItems:|r " .. table.concat(links, " ") end
-  for i = 1, pointCount do
-    local point = FA.Map.pointOf(entry, i)
-    if point and not mapUsed[i] then
-      lines[#lines + 1] = "|cffaaaaaaMap:|r " .. Items.mapLink(entry.entryId, point, multiple and i or nil)
-    end
-  end
+  mapLines(entry, pointCount, multiple, mapUsed, lines)
   if type(entry.plan) == "table" and type(entry.plan.steps) == "table" then
     local action = FA.Plan.isActiveEntry(entry) and ("|cff66ff66|H" .. PLAN_LINK .. "open|h[Active plan: open]|h|r")
       or ("|cff40c0ff|H" .. PLAN_LINK .. "activate:" .. tostring(entry.entryId) .. "|h[Make active plan]|h|r")
@@ -104,7 +176,7 @@ local function linkTarget(link, prefix)
   local entryId, index = string.match(target, "^([^:]+):(%d+)$")
   if entryId then
     index = tonumber(index)
-    if not index or index < 1 or index > 20 then return nil end
+    if not index or index < 1 or index > Items.MAX_POINTS then return nil end
     return entryId, index
   end
   if target == "" or string.find(target, ":", 1, true) then return nil end
@@ -117,6 +189,12 @@ end
 
 function Items.trackEntryId(link)
   return linkTarget(link, TRACK_LINK)
+end
+
+function Items.mapAllEntryId(link)
+  local entryId, index = linkTarget(link, MAP_ALL_LINK)
+  if index then return nil end
+  return entryId
 end
 
 -- Plan actions: activate:<entryId>, open, toggle:<step>, mail:<recipientIndex>, clear.
@@ -156,10 +234,16 @@ function Items.onEnter(owner, link)
   if not GameTooltip then return end
   local entryId, pointIndex = Items.mapEntryId(link)
   local trackId, trackIndex = Items.trackEntryId(link)
+  local allId = Items.mapAllEntryId(link)
   local planAction = Items.planAction(link)
   GameTooltip:SetOwner(owner, "ANCHOR_CURSOR")
   if planAction then
     GameTooltip:AddLine(Items.PLAN_TIPS[planAction] or "Plan")
+    GameTooltip:Show()
+  elseif allId then
+    GameTooltip:AddLine("Mark every point of this answer on the world map")
+    GameTooltip:AddLine("A point's own link shows only that point", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("/fa map clear removes the marks", 0.6, 0.6, 0.6)
     GameTooltip:Show()
   elseif trackId then
     local point = FA.Map.pointForEntry(trackId, trackIndex)
@@ -208,9 +292,12 @@ function Items.onClick(link, text, button, input)
   end
   local entryId, pointIndex = Items.mapEntryId(link)
   local trackId, trackIndex = Items.trackEntryId(link)
-  if entryId or trackId then
+  local allId = Items.mapAllEntryId(link)
+  if entryId or trackId or allId then
     local ok, reason
-    if trackId then ok, reason = FA.Map.trackEntry(trackId, trackIndex) else ok, reason = FA.Map.showEntry(entryId, pointIndex) end
+    if allId then ok, reason = FA.Map.showAllEntry(allId)
+    elseif trackId then ok, reason = FA.Map.trackEntry(trackId, trackIndex)
+    else ok, reason = FA.Map.showEntry(entryId, pointIndex) end
     if not ok then Core.ui("setStatus", FA.Map.REASONS[reason] or tostring(reason)) end
     return
   end

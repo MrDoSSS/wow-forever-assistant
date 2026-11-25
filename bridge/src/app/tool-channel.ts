@@ -411,7 +411,7 @@ export class ToolChannelHub {
           return { ...fact, evidenceId };
         });
         const evidenceIds = sources.map(({ evidenceId }) => evidenceId);
-        const itemRefId = request.type === 'item' ? reg.ref('item', (refId) => ({ refId, itemId: request.id, itemLink: null, evidenceIds })) : null;
+        const itemRefId = request.type === 'item' ? reg.ref('item', (refId) => ({ refId, itemId: request.id, itemLink: null, name: result.name || null, evidenceIds })) : null;
         const recipeRefId = result.recipe ? reg.ref('recipe', (refId) => {
           const { limitations: _limitations, ...recipe } = result.recipe!;
           return { refId, ...recipe, evidenceIds };
@@ -929,7 +929,7 @@ export class ToolChannelHub {
             purpose: 'client_item',
           });
           evidenceIds.push(evidenceId);
-          const itemRefId = reg.ref('item', (refId) => ({ refId, itemId: i.item.itemId, itemLink: i.item.itemLink, evidenceIds: [evidenceId] }));
+          const itemRefId = reg.ref('item', (refId) => ({ refId, itemId: i.item.itemId, itemLink: i.item.itemLink, name: i.name, evidenceIds: [evidenceId] }));
           return { ...i, itemRefId };
         });
         return { data: { items: data, prices: observations }, evidenceIds };

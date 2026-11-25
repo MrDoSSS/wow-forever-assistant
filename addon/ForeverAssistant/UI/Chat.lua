@@ -468,7 +468,7 @@ SlashCmdList.FOREVERASSISTANT = function(message)
     Core.print("missing: " .. (#missing > 0 and table.concat(missing, ", ") or "none"))
     Core.print("present: " .. table.concat(present, ", "))
     Core.print("snapshot: " .. FA.Context.describe(FA.Assistant.state and FA.Assistant.state.policy))
-  elseif command == "map clear" then FA.Map.clear(); Core.print("map mark removed")
+  elseif command == "map clear" then FA.Map.clear(); Core.print("map marks removed")
   elseif command == "plan" then UI.togglePlan()
   elseif command == "alts" then
     local lines = FA.Alts.describe()
